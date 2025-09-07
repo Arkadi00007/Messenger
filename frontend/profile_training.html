@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Профиль</title>
+    <style>
+        body { margin: 0; font-family: Arial, sans-serif; height: 100vh; display: flex; flex-direction: column; }
+        header { background: #007bff; color: white; padding: 1em; display: flex; justify-content: space-between; align-items: center; }
+        main { flex: 1; display: flex; height: calc(100vh - 60px); }
+        .sidebar { width: 250px; border-right: 1px solid #ccc; display: flex; flex-direction: column; }
+        .search-box { padding: 10px; border-bottom: 1px solid #ccc; }
+        .search-box input { width: 100%; padding: 8px; }
+        .user-list { flex: 1; overflow-y: auto; }
+        .user-item { padding: 10px; cursor: pointer; border-bottom: 1px solid #eee; }
+        .user-item:hover { background: #f5f5f5; }
+        .chat { flex: 1; display: flex; flex-direction: column; }
+        .messages { flex: 1; padding: 10px; overflow-y: auto; background: #fafafa; }
+        .message { margin: 5px 0; }
+        .message.me { text-align: right; color: blue; }
+        .message.them { text-align: left; color: green; }
+        .input-box { display: flex; border-top: 1px solid #ccc; }
+        .input-box input { flex: 1; padding: 10px; border: none; outline: none; }
+        .input-box button { padding: 10px; background: #007bff; color: white; border: none; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<header>
+    <span>Привет, <strong id="usernameSpan"></strong>!</span>
+    <button id="logoutBtn">Выйти</button>
+</header>
+
+<main>
+    <div class="sidebar">
+        <div class="search-box">
+            <input type="text" id="searchInput" placeholder="Поиск пользователя...">
+        </div>
+        <div id="userList" class="user-list"></div>
+    </div>
+    <div class="chat">
+        <div id="messages" class="messages"></div>
+        <div class="input-box">
+            <input type="text" id="messageInput" placeholder="Напишите сообщение...">
+            <button id="sendBtn">Отправить</button>
+        </div>
+    </div>
+</main>
+
+<script>
+
+    const usernameSpan = document.getElementById("usernameSpan");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const searchInput = document.getElementById("searchInput");
+    const userList = document.getElementById("userList");
+    const messages = document.getElementById("messages");
+    const messageInput = document.getElementById("messageInput");
+    const sendBtn = document.getElementById("sendBtn");
+
+    let currentChatUser = null;
+    let currentChatUserID = null;
+    let myUsername = null;
+    let myUserID = null;
+    let socket = null;
+
+    // 🚀 Загружаем имя и ID текущего пользователя
+    fetch("/me")
+        .then(res => res.json())
+        .then(data => {
+            myUsername = data.username;
+            myUserID = data.id;
+            usernameSpan.textContent = myUsername;
+
+            // После получения имени открываем WebSocket
+            socket = new WebSocket("ws://" + window.location.host + "/ws");
+            socket.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                if (msg.from_user_id && msg.message) {
+                    if (msg.from_user_id === currentChatUserID) {
+                        const div = document.createElement("div");
+                        div.className = "message them";
+                        div.textContent = msg.message;
+                        messages.appendChild(div);
+                        messages.scrollTop = messages.scrollHeight;
+                    } else {
+                        alert(`Новое сообщение от ${msg.from_user_id}`);
+                    }
+                }
+            };
+        });
+
+    // 🔎 Поиск пользователей
+    searchInput.addEventListener("input", () => {
+        const query = searchInput.value.trim();
+        if (!query) {
+            loadDialogs();
+            return;
+        }
+
+        fetch("/search?username=" + encodeURIComponent(query))
+            .then(res => res.json())
+            .then(users => {
+                userList.innerHTML = "";
+                users.forEach(u => {
+                    const div = document.createElement("div");
+                    div.textContent = u.username;
+                    div.className = "user-item";
+                    div.onclick = () => openChat(u.id, u.username);
+                    userList.appendChild(div);
+                });
+            });
+    });
+
+    // 📩 Загружаем список последних диалогов
+    function loadDialogs() {
+        fetch("/dialogs")
+            .then(res => res.json())
+            .then(dialogs => {
+                userList.innerHTML = "";
+                dialogs.forEach(d => {
+                    const div = document.createElement("div");
+                    div.textContent = `${d.username}: ${d.last_msg}`;
+                    div.className = "user-item";
+                    div.onclick = () => openChat(d.id, d.username);
+                    userList.appendChild(div);
+                });
+            });
+    }
+    loadDialogs();
+
+    // 📩 Открытие чата
+    function openChat(userID, username) {
+        currentChatUserID = userID;
+        currentChatUser = username;
+        messages.innerHTML = "";
+        fetch(`/messages?with=${encodeURIComponent(userID)}`)
+            .then(res => res.json())
+            .then(msgs => {
+                msgs.forEach(m => {
+                    const div = document.createElement("div");
+                    div.className = "message " + (m.from_user_id === myUserID ? "me" : "them");
+                    div.textContent = m.message;
+                    messages.appendChild(div);
+                });
+                messages.scrollTop = messages.scrollHeight;
+            });
+    }
+
+    // ✉️ Отправка сообщения
+    sendBtn.addEventListener("click", () => {
+        if (!currentChatUserID) return;
+        const text = messageInput.value.trim();
+        if (!text) return;
+
+        const msg = { to_user_id: currentChatUserID, message: text };
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+
+        const div = document.createElement("div");
+        div.className = "message me";
+        div.textContent = text;
+        messages.appendChild(div);
+        messages.scrollTop = messages.scrollHeight;
+
+        messageInput.value = "";
+    });
+
+    // 🚪 Выход
+    logoutBtn.addEventListener("click", () => {
+        socket.close();
+        fetch("/logout", { method: "POST" }).then(() => {
+            window.location.href = "/login";
+        });
+    });
+</script>
+
+
+
+</body>
+</html>
